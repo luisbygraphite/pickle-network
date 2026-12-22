@@ -16,6 +16,7 @@ import subprocess
 import sys
 import time
 import urllib.parse
+import urllib.request
 import http.client
 from pathlib import Path
 
@@ -276,6 +277,25 @@ class _PinnedHTTPS(http.client.HTTPSConnection):
         self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
 
 
+def _proxy_for(host: str):
+    proxy = urllib.request.getproxies().get("https")
+    if not proxy or urllib.request.proxy_bypass(host):
+        return None
+    url = urllib.parse.urlsplit(proxy if "://" in proxy else "http://" + proxy)
+    # http.client는 http CONNECT 프록시만 지원
+    return url if url.scheme == "http" and url.hostname else None
+
+
+def _tunnel(proxy, host: str, port: int, timeout: float, context):
+    headers = {}
+    if proxy.username:
+        pair = "%s:%s" % (urllib.parse.unquote(proxy.username), urllib.parse.unquote(proxy.password or ""))
+        headers["Proxy-Authorization"] = "Basic " + base64.b64encode(pair.encode("utf-8")).decode("ascii")
+    conn = http.client.HTTPSConnection(proxy.hostname, proxy.port or 80, timeout=timeout, context=context)
+    conn.set_tunnel(host, port, headers=headers)
+    return conn
+
+
 class Client:
     def __init__(self, config: dict):
         url = urllib.parse.urlsplit(config["url"])
@@ -292,6 +312,9 @@ class Client:
         if self.url.scheme == "http":
             return http.client.HTTPConnection(self.url.hostname, port or 80, timeout=timeout)
         context = ssl.create_default_context()
+        proxy = _proxy_for(self.url.hostname)
+        if proxy:
+            return _tunnel(proxy, self.url.hostname, port or 443, timeout, context)
         if self.address:
             return _PinnedHTTPS(self.url.hostname, self.address, port=port or 443, timeout=timeout, context=context)
         return http.client.HTTPSConnection(self.url.hostname, port or 443, timeout=timeout, context=context)
