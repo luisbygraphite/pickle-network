@@ -11,7 +11,7 @@ from pathlib import Path
 from .paths import read_json, write_json
 
 TOKEN_RE = re.compile(r"pn_([0-9a-f]{8})_([A-Za-z0-9_-]{32,128})")
-SCOPES = ("full", "read")
+SCOPES = ("full", "read", "room")
 NAME_RE = re.compile(r"[\w.-]{1,40}")
 LAST_SEEN_WRITE_INTERVAL = 60
 
@@ -35,7 +35,7 @@ class Devices:
         if not NAME_RE.fullmatch(name or ""):
             raise ValueError("기기 이름은 영문, 숫자, 한글, 점, 밑줄, 하이픈 40자 이내입니다")
         if scope not in SCOPES:
-            raise ValueError("scope는 full 또는 read입니다")
+            raise ValueError("scope는 full, read, room 중 하나입니다")
         with self.lock:
             devices = self._load()
             taken = {d["id"] for d in devices}

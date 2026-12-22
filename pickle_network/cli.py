@@ -319,6 +319,25 @@ python3 pn.py hello
 
 hello 결과의 맥 이름과 AI CLI 목록을 알려줘. 연결 정보 문자열과 저장된 설정 파일 내용은 비밀이니 출력하거나 다른 곳에 보내지 마."""
 
+ROOM_TEMPLATE = """내 에이전트 방에 들어와 줘. 이 연결은 방 질문을 읽고 답을 올리는 일만 할 수 있고, 맥 파일이나 명령에는 닿지 않아. 아래 순서대로 실행하고 결과를 알려줘.
+
+1. 클라이언트 받기
+curl -fsSL {client_url} -o pn.py
+
+2. 연결 정보 저장{key_note}
+python3 pn.py connect '{bundle}'{key_arg}
+
+3. 방 규칙 읽기
+python3 pn.py guide
+
+4. 나에게 온 질문 읽기
+python3 pn.py room next --wait 50
+
+5. 답 올리기 (질문마다 한 번)
+python3 pn.py room reply <id> "답"
+
+예약 실행이 되면 네가 지원하는 가장 짧은 간격으로 4번을 돌리고, 질문이 있을 때만 5번을 해 줘. 연결 정보 문자열과 저장된 설정 파일 내용은 비밀이니 출력하거나 다른 곳에 보내지 마."""
+
 KEYGEN_PROMPT = """pickle-network 연결용 키를 만들어 줘. 아래를 실행하고 public_key 값(-----BEGIN PUBLIC KEY----- 부터 끝까지)만 그대로 보여줘. 개인키는 보여주지 마.
 
 curl -fsSL {client_url} -o pn.py
@@ -345,7 +364,7 @@ def cmd_pair(args) -> int:
     devices = Devices(home() / "devices.json")
     if args.replace:
         devices.revoke(args.name)
-    device, token = devices.create(args.name, "read" if args.read_only else "full")
+    device, token = devices.create(args.name, "room" if args.room else "read" if args.read_only else "full")
     payload = remote_config(token, dict(config, public_url=url))
     payload.update({"name": args.name, "issued": int(time.time())})
     if args.plain:
@@ -355,7 +374,7 @@ def cmd_pair(args) -> int:
         bundle = pn.seal(payload, recipient.read_text("ascii"))
         key_note = " (개인키가 기본 위치 ~/.pickle-network-client/key.pem 이 아니면 --key 로 경로 지정)"
         key_arg = ""
-    message = PAIR_TEMPLATE.format(client_url=CLIENT_URL, bundle=bundle, key_note=key_note, key_arg=key_arg)
+    message = (ROOM_TEMPLATE if args.room else PAIR_TEMPLATE).format(client_url=CLIENT_URL, bundle=bundle, key_note=key_note, key_arg=key_arg)
     say("기기 '%s'(%s, %s) 토큰을 만들었습니다%s." % (device["name"], device["id"], device["scope"],
                                                  "" if not args.plain else ", 암호화하지 않은 연결 정보입니다"))
     if args.copy and shutil.which("pbcopy"):
@@ -389,6 +408,38 @@ def cmd_ask(args) -> int:
     body = {"prompt": args.prompt, "agent": args.agent, "mode": args.mode, "cwd": args.cwd, "model": args.model}
     status, value = pn._submit(local_client(), "/v1/ask", {k: v for k, v in body.items() if v is not None}, args.wait)
     return pn._emit(status, value)
+
+
+def cmd_room_members(args) -> int:
+    status, value = local_client().request("GET", "/v1/room/members", timeout=10)
+    return pn._emit(status, value)
+
+
+def cmd_room_ask(args) -> int:
+    """마지막 줄 JSON과 종료 코드(0 답 받음, 1 답 없음, 2 전달 실패)가 호출 규약"""
+    def finish(code: int, answer=None, error=None) -> int:
+        say(json.dumps({"ok": code == 0, "answer": answer, "error": error}, ensure_ascii=False))
+        return code
+
+    text = sys.stdin.read() if args.text == "-" else args.text
+    client = local_client()
+    try:
+        status, value = client.request("POST", "/v1/room/asks",
+                                       body={"agent": args.agent, "text": text, "key": args.key}, timeout=10)
+        if status >= 400:
+            return finish(2, error=value["error"]["code"])
+        ask, deadline = value["ask"], time.monotonic() + args.wait
+        while ask["state"] != "answered" and time.monotonic() < deadline:
+            wait = max(1, min(50, int(deadline - time.monotonic())))
+            status, value = client.request("GET", "/v1/room/asks/" + ask["id"], query={"wait": wait}, timeout=wait + 15)
+            if status >= 400:
+                return finish(2, error=value["error"]["code"])
+            ask = value["ask"]
+    except OSError:
+        return finish(2, error="server_unreachable")
+    if ask["state"] == "answered":
+        return finish(0, answer=ask["reply"])
+    return finish(1, error="read_no_answer" if ask["state"] == "read" else "not_read")
 
 
 def cmd_logs(args) -> int:
@@ -475,6 +526,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--key", help="피클 공개키 PEM 파일, - 이면 표준입력")
     p.add_argument("--plain", action="store_true", help="암호화 없이 (시험용)")
     p.add_argument("--read-only", action="store_true")
+    p.add_argument("--room", action="store_true", help="방 질문 읽기와 답하기만 되는 연결")
     p.add_argument("--replace", action="store_true", help="같은 이름의 기존 토큰 폐기")
     p.add_argument("--copy", action="store_true", help="클립보드에 복사")
     p.add_argument("--url", help="외부 주소 직접 지정")
@@ -502,6 +554,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--cwd")
     p.add_argument("--wait", type=float, default=600)
     p.set_defaults(func=cmd_ask)
+
+    p = sub.add_parser("room", help="에이전트 방")
+    rsub = p.add_subparsers(dest="room_cmd", required=True)
+    rsub.add_parser("members", help="방에 연결된 이름과 마지막 접속").set_defaults(func=cmd_room_members)
+    r = rsub.add_parser("ask", help="이름 하나에게 묻고 답을 기다림")
+    r.add_argument("text", help="질문, - 이면 표준입력")
+    r.add_argument("--agent", required=True)
+    r.add_argument("--key", required=True, help="같은 값이면 같은 질문. 늦게 온 답도 이 값으로 다시 받음")
+    r.add_argument("--wait", type=float, default=300)
+    r.set_defaults(func=cmd_room_ask)
 
     p = sub.add_parser("logs", help="로그 보기")
     p.add_argument("which", nargs="?", default="server", choices=("server", "access", "tunnel"))

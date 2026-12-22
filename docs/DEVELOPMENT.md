@@ -18,6 +18,7 @@ python3 -m unittest discover -s tests -v
 | `pickle_network/server.py` | HTTP 서버, 인증, 라우팅 |
 | `pickle_network/jobs.py` | 작업 저장(SQLite), 실행, 출력 기록, 취소 |
 | `pickle_network/agents.py` | AI CLI 탐지와 명령 조립 |
+| `pickle_network/room.py` | 에이전트 방 질문과 답 대기열 |
 | `pickle_network/files.py` | 파일 API와 허용 폴더 검사 |
 | `pickle_network/devices.py` | 기기 토큰 발급, 확인, 폐기 |
 | `pickle_network/shellenv.py` | 대화형 셸 PATH 수집 |

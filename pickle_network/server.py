@@ -19,15 +19,19 @@ from . import SERVICE, __version__
 from .agents import Agents, MODES
 from .devices import Devices
 from .files import Files
-from .guide import guide_text
+from .guide import ROOM_GUIDE, guide_text
 from .jobs import ApiError, Jobs
 from .paths import ensure_home, load_config
+from .room import Room
 from . import shellenv
 
 MAX_BODY = 12 * 1024 * 1024
 MAX_WAIT = 90
 FAIL_WINDOW = 60
 FAIL_LIMIT = 30
+# room 기기가 부를 수 있는 전부. 여기 없는 경로는 읽기도 거절
+ROOM_ROUTES = {("GET", "/v1/hello"), ("GET", "/v1/guide"), ("GET", "/v1/client"),
+               ("GET", "/v1/room/next"), ("POST", "/v1/room/reply")}
 
 
 class App:
@@ -41,6 +45,7 @@ class App:
         self.devices = Devices(self.root / "devices.json")
         self.files = Files(config["roots"])
         self.agents = Agents(self.path_value)
+        self.room = Room()
         self.jobs = Jobs(self.root, config, lambda: shellenv.build_env(self.path_value))
         self.failures = deque()
         self.fail_lock = threading.Lock()
@@ -64,7 +69,14 @@ class App:
         with self.fail_lock:
             self.failures.append(time.monotonic())
 
+    def room_members(self) -> list:
+        return [{"name": d["name"], "last_seen": d["last_seen"]} for d in self.devices.list()
+                if d["scope"] == "room" and not d["revoked"]]
+
     def hello(self, device: dict) -> dict:
+        if device["scope"] == "room":
+            return {"version": __version__, "device": device,
+                    "endpoints": ["%s %s" % r for r in sorted(ROOM_ROUTES)]}
         tunnel = self.config.get("tunnel") or {}
         return {
             "version": __version__,
@@ -216,7 +228,9 @@ class Handler(BaseHTTPRequestHandler):
             parts = [p for p in parsed.path.split("/") if p]
             route = "/" + "/".join("{id}" if len(p) == 32 else p for p in parts)
             writes = method in ("POST", "PUT")
-            if writes and device["scope"] != "full" and route != "/v1/jobs/{id}/cancel":
+            if device["scope"] == "room" and (method, route) not in ROOM_ROUTES:
+                raise ApiError("scope_denied", "방 전용 기기입니다", 403)
+            if writes and device["scope"] != "room" and device["scope"] != "full" and route != "/v1/jobs/{id}/cancel":
                 raise ApiError("scope_denied", "읽기 전용 기기입니다", 403)
             body = self._body() if writes else {}
             self._dispatch(app, method, route, parts, query, body, device)
@@ -234,7 +248,9 @@ class Handler(BaseHTTPRequestHandler):
         if method == "GET" and route == "/v1/hello":
             return self._send(200, app.hello(device))
         if method == "GET" and route == "/v1/guide":
-            return self._send(200, {"guide": guide_text(app.config)})
+            return self._send(200, {"guide": ROOM_GUIDE if device["scope"] == "room" else guide_text(app.config)})
+        if route.startswith("/v1/room"):
+            return self._room(app, method, route, parts, query, body, device)
         if method == "GET" and route == "/v1/health":
             return self._send(200, app.health())
         if method == "GET" and route == "/v1/client":
@@ -264,6 +280,28 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {result["type"]: result})
         if method == "PUT" and route == "/v1/files":
             return self._send(200, {"written": app.files.write(body)})
+        raise ApiError("not_found", "없는 API입니다: %s %s" % (method, route), 404)
+
+    def _room(self, app, method, route, parts, query, body, device) -> None:
+        if device["scope"] == "room":
+            if method == "GET" and route == "/v1/room/next":
+                wait = _wait_value(query.get("wait"))
+                return self._send(200, {"asks": app.room.next(device["name"], wait)})
+            if method == "POST" and route == "/v1/room/reply":
+                _only(body, {"id", "text"})
+                return self._send(200, app.room.reply(device["name"], body.get("id"), body.get("text")))
+        elif device["scope"] == "full":
+            if method == "GET" and route == "/v1/room/members":
+                return self._send(200, {"members": app.room_members()})
+            if method == "POST" and route == "/v1/room/asks":
+                _only(body, {"agent", "text", "key"})
+                if body.get("agent") not in [m["name"] for m in app.room_members()]:
+                    raise ApiError("not_joined", "방에 연결되지 않은 이름입니다", 404)
+                return self._send(202, {"ask": app.room.ask(body["agent"], body.get("text"), body.get("key"))})
+            if method == "GET" and route == "/v1/room/asks/{id}":
+                return self._send(200, {"ask": app.room.get(parts[3], _wait_value(query.get("wait")))})
+        else:
+            raise ApiError("scope_denied", "방을 쓸 수 없는 기기입니다", 403)
         raise ApiError("not_found", "없는 API입니다: %s %s" % (method, route), 404)
 
     def do_GET(self):

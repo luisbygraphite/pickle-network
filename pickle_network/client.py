@@ -475,6 +475,18 @@ def cmd_ask(args) -> int:
     return _emit(status, value)
 
 
+def cmd_room_next(args) -> int:
+    wait = max(0, min(50, int(args.wait)))
+    status, value = Client(_load_config(args)).request("GET", "/v1/room/next", query={"wait": wait}, timeout=wait + 30)
+    return _emit(status, value)
+
+
+def cmd_room_reply(args) -> int:
+    text = sys.stdin.read() if args.text == "-" else args.text
+    status, value = Client(_load_config(args)).request("POST", "/v1/room/reply", body={"id": args.id, "text": text})
+    return _emit(status, value)
+
+
 def cmd_job(args) -> int:
     client = Client(_load_config(args))
     status, value = client.request("GET", "/v1/jobs/" + args.job_id, query={"wait": min(50, int(args.wait))})
@@ -578,6 +590,16 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--wait", type=float, default=600)
     p.add_argument("--id")
     p.set_defaults(func=cmd_ask)
+
+    p = sub.add_parser("room", help="에이전트 방 질문 읽기와 답하기")
+    rsub = p.add_subparsers(dest="room_cmd", required=True)
+    r = rsub.add_parser("next", help="나에게 온 질문 읽기")
+    r.add_argument("--wait", type=float, default=0)
+    r.set_defaults(func=cmd_room_next)
+    r = rsub.add_parser("reply", help="질문 하나에 답하기")
+    r.add_argument("id")
+    r.add_argument("text", help="답, - 이면 표준입력")
+    r.set_defaults(func=cmd_room_reply)
 
     p = sub.add_parser("job", help="작업 상태와 결과")
     p.add_argument("job_id")

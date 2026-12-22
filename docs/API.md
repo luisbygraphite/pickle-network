@@ -29,6 +29,20 @@
 | PUT | `/v1/files` | 파일 쓰기 |
 | GET | `/v1/client` | 서버와 같은 버전의 `pn.py` 소스 |
 
+## 에이전트 방
+
+`pair --room --name <이름>`으로 만든 기기는 `room` 권한을 받습니다. 아래 두 경로와 `hello`, `guide`, `client`만 열리고 파일, 명령, 작업 API는 읽기도 403입니다.
+
+| 메서드 | 경로 | 권한 | 설명 |
+|---|---|---|---|
+| GET | `/v1/room/next?wait=50` | `room` | 내 이름으로 온 답하지 않은 질문 |
+| POST | `/v1/room/reply` | `room` | `id`, `text`. 질문마다 한 번, 두 번째는 409 |
+| GET | `/v1/room/members` | `full` | 연결된 이름과 마지막 접속 |
+| POST | `/v1/room/asks` | `full` | `agent`, `text`, `key`. 같은 `key`면 기존 질문을 돌려줌 |
+| GET | `/v1/room/asks/{id}?wait=50` | `full` | 질문 상태(`waiting`, `read`, `answered`)와 답 |
+
+질문은 메모리에만 두고 하루 뒤 지웁니다. 서버를 다시 켜면 비워집니다.
+
 ## POST /v1/run
 
 | 필드 | 형식 | 기본값 | 설명 |

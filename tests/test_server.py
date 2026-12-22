@@ -148,6 +148,35 @@ class ServerCase(unittest.TestCase):
         status, _ = self.call("GET", "/v1/jobs", token=self.read_token)
         self.assertEqual(status, 200)
 
+    def test_room_device_only_reaches_room(self):
+        _, dots = Devices(self.root / "devices.json").create("dots", "room")
+        _, muse = Devices(self.root / "devices.json").create("muse", "room")
+        for method, path in (("GET", "/v1/files"), ("GET", "/v1/jobs"), ("GET", "/v1/health"), ("POST", "/v1/run"),
+                             ("POST", "/v1/ask"), ("PUT", "/v1/files"), ("GET", "/v1/room/members"),
+                             ("POST", "/v1/room/asks"), ("GET", "/v1/room/asks/" + "a" * 32),
+                             ("POST", "/v1/jobs/%s/cancel" % ("a" * 32))):
+            status, value = self.call(method, path, {} if method != "GET" else None, token=dots)
+            self.assertEqual((method, path, status, value["error"]["code"]), (method, path, 403, "scope_denied"))
+        _, hello = self.call("GET", "/v1/hello", token=dots)
+        self.assertNotIn("host", hello)
+        body = {"agent": "dots", "text": "의견은?", "key": "line-1"}
+        status, value = self.call("POST", "/v1/room/asks", body)
+        self.assertEqual(status, 202)
+        ask_id = value["ask"]["id"]
+        self.assertEqual(self.call("POST", "/v1/room/asks", body)[1]["ask"]["id"], ask_id)
+        self.assertEqual(self.call("POST", "/v1/room/asks", dict(body, agent="duet"))[1]["error"]["code"], "not_joined")
+        self.assertEqual(self.call("GET", "/v1/room/next", token=muse)[1]["asks"], [])
+        self.assertEqual(self.call("POST", "/v1/room/reply", {"id": ask_id, "text": "가로채기"}, token=muse)[0], 404)
+        self.assertEqual([a["id"] for a in self.call("GET", "/v1/room/next", token=dots)[1]["asks"]], [ask_id])
+        timer = threading.Timer(0.3, self.call, ("POST", "/v1/room/reply", {"id": ask_id, "text": " 좋아요 "}),
+                                {"token": dots})
+        timer.start()
+        _, value = self.call("GET", "/v1/room/asks/" + ask_id, query={"wait": 10})
+        timer.join()
+        self.assertEqual((value["ask"]["state"], value["ask"]["reply"]), ("answered", "좋아요"))
+        self.assertEqual(self.call("POST", "/v1/room/reply", {"id": ask_id, "text": "또"}, token=dots)[0], 409)
+        self.assertEqual(self.call("GET", "/v1/room/next", token=self.read_token)[0], 403)
+
     def test_rejects_unknown_fields_and_bad_cwd(self):
         status, value = self.call("POST", "/v1/run", {"command": "true", "shell": "bash"})
         self.assertEqual((status, value["error"]["code"]), (400, "invalid_field"))
