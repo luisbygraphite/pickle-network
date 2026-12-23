@@ -30,6 +30,15 @@ class CryptoCase(unittest.TestCase):
         self.assertEqual(pn.open_bundle(pn.plain_bundle(payload)), payload)
 
     @unittest.skipUnless(OPENSSL, "openssl 없음")
+    def test_damaged_key_and_bundle_name_the_problem(self):
+        with mock.patch.object(pn.shutil, "which", return_value=None):
+            lines = pn.generate_private_pem(1024).splitlines()
+        for index in range(1, len(lines) // 2):
+            with self.assertRaisesRegex(ValueError, "손상"):
+                pn.load_private_key("\n".join(lines[:index] + lines[index + 1:]))
+        with self.assertRaisesRegex(ValueError, "손상"):
+            pn.open_bundle(pn.BUNDLE_PLAIN + "gYGB")
+
     def test_oaep_interop_with_openssl(self):
         tmp = Path(tempfile.mkdtemp())
         try:

@@ -71,7 +71,10 @@ def _pem_body(text: str) -> tuple:
     if len(lines) < 3 or not lines[0].startswith("-----BEGIN ") or not lines[-1].startswith("-----END "):
         raise ValueError("PEM 형식이 아닙니다")
     label = lines[0][11:].rstrip("-").strip()
-    return label, base64.b64decode("".join(lines[1:-1]))
+    try:
+        return label, base64.b64decode("".join(lines[1:-1]))
+    except ValueError:
+        raise ValueError("PEM 파일이 손상됐습니다. 빠진 줄이 없는지 확인하세요") from None
 
 
 def load_public_key(text: str) -> tuple:
@@ -86,15 +89,25 @@ def load_public_key(text: str) -> tuple:
     return int.from_bytes(fields[0][1], "big"), int.from_bytes(fields[1][1], "big")
 
 
+BROKEN_KEY = "개인키 파일이 손상됐습니다. 빠진 줄이 없는지 확인하세요"
+
+
 def load_private_key(text: str) -> tuple:
     label, der = _pem_body(text)
     if label == "PRIVATE KEY":
-        items = _der_items(_der_items(der)[0][1])
-        der = items[2][1]
+        try:
+            der = _der_items(_der_items(der)[0][1])[2][1]
+        except IndexError:
+            raise ValueError(BROKEN_KEY) from None
     elif label != "RSA PRIVATE KEY":
         raise ValueError("암호화되지 않은 RSA 개인키(PEM)가 필요합니다")
-    fields = [int.from_bytes(v, "big") for _, v in _der_items(_der_items(der)[0][1])]
-    n, e, d, p, q = fields[1], fields[2], fields[3], fields[4], fields[5]
+    try:
+        fields = [int.from_bytes(v, "big") for _, v in _der_items(_der_items(der)[0][1])]
+        n, e, d, p, q = fields[1:6]
+    except (IndexError, ValueError):
+        raise ValueError(BROKEN_KEY) from None
+    if p < 3 or q < 3 or p * q != n:
+        raise ValueError(BROKEN_KEY)
     return n, e, d, p, q
 
 
@@ -234,7 +247,10 @@ def seal(payload: dict, public_pem: str) -> str:
 def open_bundle(bundle: str, private_pem: str = None) -> dict:
     bundle = "".join(bundle.split())
     if bundle.startswith(BUNDLE_PLAIN):
-        return json.loads(_unb64u(bundle[len(BUNDLE_PLAIN):]))
+        try:
+            return json.loads(_unb64u(bundle[len(BUNDLE_PLAIN):]))
+        except ValueError:
+            raise ValueError("연결 정보가 손상됐습니다. 끝까지 복사했는지 확인하세요") from None
     if not bundle.startswith(BUNDLE_SEALED):
         raise ValueError("pn1. 또는 pn1e. 로 시작하는 연결 정보가 필요합니다")
     if not private_pem:
