@@ -10,6 +10,7 @@ KEEP_SECONDS = 86400
 MAX_TEXT = 40000
 MAX_REPLY = 20000
 MAX_PENDING = 50
+LISTEN_SECONDS = 90
 
 
 class Room:
@@ -18,6 +19,7 @@ class Room:
     def __init__(self):
         self.asks = {}
         self.changed = threading.Condition()
+        self.polled = {}
 
     def ask(self, agent: str, text: str, key: str) -> dict:
         if not isinstance(text, str) or not text.strip() or len(text) > MAX_TEXT:
@@ -52,11 +54,17 @@ class Room:
             return [a for a in self.asks.values() if a["agent"] == agent and a["state"] != "answered"]
 
         with self.changed:
+            self.polled[agent] = time.time() + wait
             self.changed.wait_for(lambda: bool(pending()), timeout=wait)
+            self.polled[agent] = time.time()
             rows = sorted(pending(), key=lambda a: a["created"])
             for row in rows:
                 row["state"], row["read"] = "read", row["read"] or time.time()
             return [{"id": a["id"], "text": a["text"], "created": a["created"]} for a in rows]
+
+    def listening(self, agent: str) -> bool:
+        """지금 질문을 기다리는 중이거나 방금 읽어 갔는지"""
+        return time.time() - self.polled.get(agent, 0) < LISTEN_SECONDS
 
     def reply(self, agent: str, ask_id: str, text: str) -> dict:
         if not isinstance(text, str) or not text.strip() or len(text) > MAX_REPLY:

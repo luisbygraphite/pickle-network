@@ -177,6 +177,17 @@ class ServerCase(unittest.TestCase):
         self.assertEqual(self.call("POST", "/v1/room/reply", {"id": ask_id, "text": "또"}, token=dots)[0], 409)
         self.assertEqual(self.call("GET", "/v1/room/next", token=self.read_token)[0], 403)
 
+    def test_full_device_joins_room_by_name(self):
+        _, pickle = Devices(self.root / "devices.json").create("pickle", "full")
+        members = {m["name"]: m["listening"] for m in self.call("GET", "/v1/room/members")[1]["members"]}
+        self.assertEqual((members.get("pickle"), "local" in members), (False, False))
+        _, value = self.call("POST", "/v1/room/asks", {"agent": "pickle", "text": "의견은?", "key": "k"})
+        ask_id = value["ask"]["id"]
+        self.assertEqual(self.call("GET", "/v1/room/next")[1]["asks"], [])
+        self.assertEqual([a["id"] for a in self.call("GET", "/v1/room/next", token=pickle)[1]["asks"]], [ask_id])
+        self.assertEqual(self.call("POST", "/v1/room/reply", {"id": ask_id, "text": "네"}, token=pickle)[0], 200)
+        self.assertTrue({m["name"]: m["listening"] for m in self.call("GET", "/v1/room/members")[1]["members"]}["pickle"])
+
     def test_rejects_unknown_fields_and_bad_cwd(self):
         status, value = self.call("POST", "/v1/run", {"command": "true", "shell": "bash"})
         self.assertEqual((status, value["error"]["code"]), (400, "invalid_field"))

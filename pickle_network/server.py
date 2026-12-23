@@ -70,8 +70,9 @@ class App:
             self.failures.append(time.monotonic())
 
     def room_members(self) -> list:
-        return [{"name": d["name"], "last_seen": d["last_seen"]} for d in self.devices.list()
-                if d["scope"] == "room" and not d["revoked"]]
+        return [{"name": d["name"], "last_seen": d["last_seen"], "listening": self.room.listening(d["name"])}
+                for d in self.devices.list()
+                if not d["revoked"] and (d["scope"] == "room" or d["scope"] == "full" and d["name"] != "local")]
 
     def hello(self, device: dict) -> dict:
         if device["scope"] == "room":
@@ -94,7 +95,8 @@ class App:
                        "max_file_bytes": 8 * 1024 * 1024, "retention_days": self.config["retention_days"]},
             "endpoints": ["GET /v1/hello", "GET /v1/guide", "GET /v1/health", "POST /v1/run", "POST /v1/ask",
                           "GET /v1/jobs", "GET /v1/jobs/{id}?wait=N", "GET /v1/jobs/{id}/output",
-                          "POST /v1/jobs/{id}/cancel", "GET /v1/files?path=", "PUT /v1/files", "GET /v1/client"],
+                          "POST /v1/jobs/{id}/cancel", "GET /v1/files?path=", "PUT /v1/files", "GET /v1/client",
+                          "GET /v1/room/next?wait=N", "POST /v1/room/reply"],
             "sandboxed": False,
         }
 
@@ -283,14 +285,15 @@ class Handler(BaseHTTPRequestHandler):
         raise ApiError("not_found", "없는 API입니다: %s %s" % (method, route), 404)
 
     def _room(self, app, method, route, parts, query, body, device) -> None:
-        if device["scope"] == "room":
+        # 전체 권한 기기도 자기 이름으로 온 질문만 읽고 답함
+        if device["scope"] in ("room", "full"):
             if method == "GET" and route == "/v1/room/next":
                 wait = _wait_value(query.get("wait"))
                 return self._send(200, {"asks": app.room.next(device["name"], wait)})
             if method == "POST" and route == "/v1/room/reply":
                 _only(body, {"id", "text"})
                 return self._send(200, app.room.reply(device["name"], body.get("id"), body.get("text")))
-        elif device["scope"] == "full":
+        if device["scope"] == "full":
             if method == "GET" and route == "/v1/room/members":
                 return self._send(200, {"members": app.room_members()})
             if method == "POST" and route == "/v1/room/asks":
@@ -300,7 +303,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(202, {"ask": app.room.ask(body["agent"], body.get("text"), body.get("key"))})
             if method == "GET" and route == "/v1/room/asks/{id}":
                 return self._send(200, {"ask": app.room.get(parts[3], _wait_value(query.get("wait")))})
-        else:
+        if device["scope"] == "read":
             raise ApiError("scope_denied", "방을 쓸 수 없는 기기입니다", 403)
         raise ApiError("not_found", "없는 API입니다: %s %s" % (method, route), 404)
 

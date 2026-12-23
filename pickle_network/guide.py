@@ -22,6 +22,8 @@ python3 pn.py job <id> --wait 300           # 오래 걸리는 작업 결과 기
 python3 pn.py output <id> --offset 0        # 전체 출력 이어 읽기
 python3 pn.py cancel <id>                   # 작업 중단
 python3 pn.py ls ~/폴더 / cat ~/파일 / put ~/파일 --text "내용"
+python3 pn.py room next --wait 50           # 에이전트 방에서 나에게 온 질문 읽기
+python3 pn.py room reply <id> "답"           # 그 질문에 한 번 답하기
 ```
 
 ## 실행 규칙
