@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 from pickle_network import client as pn
+from pickle_network.devices import Devices
 
 OPENSSL = shutil.which("openssl")
 
@@ -24,6 +25,32 @@ class CryptoCase(unittest.TestCase):
         tampered = bundle[:-4] + ("AAAA" if not bundle.endswith("AAAA") else "BBBB")
         with self.assertRaises(ValueError):
             pn.open_bundle(tampered, private_pem)
+
+    def test_sealed_bundle_rejects_every_altered_part(self):
+        with mock.patch.object(pn.shutil, "which", return_value=None):
+            private_pem = pn.generate_private_pem(1024)
+        bundle = pn.seal({"token": "t"}, pn.public_pem_from_private(pn.load_private_key(private_pem)))
+        blob = pn._unb64u(bundle[len(pn.BUNDLE_SEALED):])
+        wrapped = 2 + int.from_bytes(blob[:2], "big")
+        samples = [blob[:i] + bytes([blob[i] ^ 1]) + blob[i + 1:]
+                   for i in (0, 1, 2, wrapped - 1, wrapped, wrapped + 15, wrapped + 16, wrapped + 47, wrapped + 48, -1)
+                   for i in [i % len(blob)]]
+        samples += [blob[:n] for n in range(0, len(blob), 7)] + [blob + b"x", b"\xff\xff" + blob[2:], b"\0\0" + blob[2:]]
+        for sample in samples:
+            with self.assertRaises(ValueError):
+                pn.open_bundle(pn.BUNDLE_SEALED + pn._b64u(sample), private_pem)
+
+    def test_reused_bundle_is_refused_after_repair(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        devices = Devices(tmp / "devices.json")
+        _, token = devices.create("pickle")
+        old = pn.open_bundle(pn.plain_bundle({"token": token}))["token"]
+        self.assertIsNotNone(devices.verify(old))
+        devices.revoke("pickle")
+        _, fresh = devices.create("pickle")
+        self.assertIsNone(devices.verify(old))
+        self.assertIsNotNone(devices.verify(fresh))
 
     def test_plain_bundle(self):
         payload = {"url": "http://127.0.0.1:1", "token": "t"}
