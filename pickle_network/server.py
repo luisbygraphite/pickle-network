@@ -170,6 +170,13 @@ def _wait_value(raw) -> float:
     return max(0.0, min(value, float(MAX_WAIT)))
 
 
+def _int_value(raw, default: int, name: str) -> int:
+    try:
+        return int(raw or default)
+    except ValueError:
+        raise ApiError("invalid_" + name, name + "는 정수입니다")
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "pickle-network"
     sys_version = ""
@@ -197,6 +204,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             size = int(length or 0)
         except ValueError:
+            raise ApiError("invalid_length", "Content-Length가 올바르지 않습니다")
+        if size < 0:
             raise ApiError("invalid_length", "Content-Length가 올바르지 않습니다")
         if size > MAX_BODY:
             self.close_connection = True
@@ -268,17 +277,18 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200 if reused else 202, {"job": job, "reused": reused,
                                                        "poll": "/v1/jobs/%s?wait=50" % job["id"]})
         if method == "GET" and route == "/v1/jobs":
-            return self._send(200, {"jobs": app.jobs.list(query.get("limit", 20), query.get("state"))})
+            return self._send(200, {"jobs": app.jobs.list(_int_value(query.get("limit"), 20, "limit"), query.get("state"))})
         if method == "GET" and route == "/v1/jobs/{id}":
             return self._send(200, {"job": app.jobs.get(parts[2], _wait_value(query.get("wait")))})
         if method == "GET" and route == "/v1/jobs/{id}/output":
             return self._send(200, {"output": app.jobs.output(parts[2], query.get("stream", "stdout"),
-                                                               query.get("offset", 0), query.get("limit", 65536))})
+                                                               _int_value(query.get("offset"), 0, "offset"),
+                                                               _int_value(query.get("limit"), 65536, "limit"))})
         if method == "POST" and route == "/v1/jobs/{id}/cancel":
             return self._send(202, app.jobs.cancel(parts[2]))
         if method == "GET" and route == "/v1/files":
-            result = app.files.read(query.get("path"), query.get("offset") or 0,
-                                    query.get("limit") or 8 * 1024 * 1024)
+            result = app.files.read(query.get("path"), _int_value(query.get("offset"), 0, "offset"),
+                                    _int_value(query.get("limit"), 8 * 1024 * 1024, "limit"))
             return self._send(200, {result["type"]: result})
         if method == "PUT" and route == "/v1/files":
             return self._send(200, {"written": app.files.write(body)})

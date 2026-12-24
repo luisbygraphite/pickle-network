@@ -1,7 +1,9 @@
 import base64
 import json
 import os
+import re
 import shutil
+import socket
 import tempfile
 import threading
 import time
@@ -193,6 +195,38 @@ class ServerCase(unittest.TestCase):
         self.assertEqual((status, value["error"]["code"]), (400, "invalid_field"))
         status, value = self.call("POST", "/v1/run", {"command": "true", "cwd": "/nope/nowhere"})
         self.assertEqual((status, value["error"]["code"]), (400, "invalid_cwd"))
+
+    def test_documented_routes_match_implementation(self):
+        source = (Path(__file__).parents[1] / "docs" / "API.md").read_text("utf-8")
+        documented = set(re.findall(r"^\| (GET|POST|PUT) \| `([^`?]+)", source, re.M))
+        server = (Path(__file__).parents[1] / "pickle_network" / "server.py").read_text("utf-8")
+        handled = set()
+        for method, single, many in re.findall(
+                r'method == "(\w+)" and route (?:== "([^"]+)"|in \(([^)]+)\))', server):
+            handled |= {(method, r) for r in ([single] if single else re.findall(r'"([^"]+)"', many))}
+        self.assertEqual(documented, handled)
+        self.assertGreaterEqual(len(documented), 17)
+        for method, path in sorted(documented):
+            status, value = self.call(method, path.replace("{id}", "a" * 32), {} if method != "GET" else None)
+            self.assertEqual(value["service"], "pickle-network", (method, path))
+            message = (value.get("error") or {}).get("message", "")
+            self.assertFalse(message.startswith("없는 API"), (method, path))
+            self.assertLess(status, 500, (method, path))
+
+    def test_bad_numbers_and_lengths_are_client_errors(self):
+        for path in ("/v1/jobs?limit=x", "/v1/files?path=%s&offset=x" % self.work,
+                     "/v1/jobs/%s/output?limit=x" % ("a" * 32)):
+            status, value = self.call("GET", path)
+            self.assertEqual((path, status), (path, 400))
+            self.assertTrue(value["error"]["code"].startswith("invalid_"))
+        for length, sent in (("-1", b"{}"), ("50", b'{"command": "tr')):
+            with socket.create_connection(("127.0.0.1", self.server.server_port), 5) as sock:
+                sock.sendall(("POST /v1/run HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer %s\r\n"
+                              "Content-Length: %s\r\n\r\n" % (self.token, length)).encode() + sent)
+                if length != "-1":
+                    sock.shutdown(socket.SHUT_WR)
+                self.assertIn(b" 400 ", sock.recv(4096).split(b"\r\n")[0])
+        self.assertEqual(self.app.jobs.counts(), {})
 
     def test_restart_marks_running_jobs_interrupted(self):
         from pickle_network.jobs import Jobs
