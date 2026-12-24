@@ -1,3 +1,4 @@
+import json
 import socket
 import threading
 import unittest
@@ -51,6 +52,43 @@ class ClientProxyCase(unittest.TestCase):
         self.assertTrue(seen[0].startswith("CONNECT room.example.com:443 "))
         self.assertIn("Proxy-Authorization: Basic dXNlcjpwQHNz", seen[0])
         self.assertNotIn("Bearer", seen[0])
+
+
+class ClientBrokenTransferCase(unittest.TestCase):
+    CUT = b'HTTP/1.1 200 OK\r\nContent-Length: 500\r\n\r\n{"ok": tr'
+    DONE = b'HTTP/1.1 200 OK\r\nContent-Length: 45\r\nConnection: close\r\n\r\n' \
+           b'{"ok": true, "job": {"state": "succeeded"  }}'
+
+    def serve(self, replies: list) -> tuple:
+        server = socket.create_server(("127.0.0.1", 0))
+        seen = []
+
+        def loop():
+            for reply in replies:
+                peer, _ = server.accept()
+                with peer:
+                    raw = peer.recv(65536)
+                    while b"\r\n\r\n" in raw and not raw.endswith(b"}"):
+                        raw += peer.recv(65536)
+                    seen.append(raw.split(b"\r\n\r\n", 1)[1])
+                    peer.sendall(reply)
+        worker = threading.Thread(target=loop, daemon=True)
+        worker.start()
+        self.addCleanup(server.close)
+        return pn.Client({"url": "http://127.0.0.1:%d" % server.getsockname()[1], "token": "t"}), seen
+
+    def test_cut_and_dropped_responses_retry_with_same_id(self):
+        client, seen = self.serve([self.CUT, b"", self.DONE])
+        with mock.patch.object(pn.time, "sleep"):
+            status, value = pn._submit(client, "/v1/run", {"command": "true"}, 0)
+        self.assertEqual((status, value["job"]["state"]), (200, "succeeded"))
+        self.assertEqual(len(seen), 3)
+        self.assertEqual(len({json.loads(raw)["request_id"] for raw in seen}), 1)
+
+    def test_cut_response_is_an_oserror(self):
+        client, _ = self.serve([self.CUT])
+        with self.assertRaises(OSError):
+            client.request("POST", "/v1/run", body={})
 
 
 if __name__ == "__main__":

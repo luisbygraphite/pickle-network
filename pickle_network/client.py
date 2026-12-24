@@ -24,6 +24,7 @@ CLIENT_VERSION = "1.0.0"
 BUNDLE_PLAIN = "pn1."
 BUNDLE_SEALED = "pn1e."
 DEFAULT_DIR = Path(os.environ.get("PN_HOME") or Path.home() / ".pickle-network-client")
+MAX_RESPONSE = 32 * 1024 * 1024
 USER_AGENT = "pickle-network-client/" + CLIENT_VERSION
 
 
@@ -353,7 +354,9 @@ class Client:
             try:
                 conn.request(method, path, body=payload, headers=headers)
                 response = conn.getresponse()
-                raw = response.read(32 * 1024 * 1024)
+                raw = response.read(MAX_RESPONSE)
+                if response.length and len(raw) < MAX_RESPONSE:
+                    raise http.client.IncompleteRead(raw, response.length)
                 status = response.status
                 break
             except socket.gaierror:
@@ -363,6 +366,9 @@ class Client:
                 if not addresses:
                     raise
                 self.address = addresses[0]
+            except http.client.HTTPException as exc:
+                # 재시도는 OSError만 처리
+                raise ConnectionError("응답이 중간에 끊겼습니다: " + type(exc).__name__) from exc
             finally:
                 conn.close()
         try:
