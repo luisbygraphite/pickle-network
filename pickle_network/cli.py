@@ -13,12 +13,14 @@ from pathlib import Path
 
 from . import CLIENT_URL, __version__, launchd, shellenv, tunnel
 from . import client as pn
+from . import watch
 from .agents import Agents
 from .devices import Devices
 from .paths import (ensure_home, home, load_config, read_json, repo_root,
                     save_config, write_json, write_private)
 
 OK, WARN, FAIL = "OK  ", "WARN", "FAIL"
+RECONNECT_SECONDS = 20  # 서버가 다시 켜지는 동안 같은 질문을 들고 기다리는 시간
 
 
 def say(text: str = "") -> None:
@@ -233,6 +235,18 @@ def cmd_doctor(args) -> int:
     return 1 if failures else 0
 
 
+def cmd_watch(args) -> int:
+    """구간별 응답을 JSON 한 줄로 출력. --heal 이면 응답 없는 서비스만 다시 시작"""
+    config, token = load_config(), local_token()
+    if not token:
+        raise RuntimeError("설치되지 않았습니다. 먼저 pickle-network setup 을 실행하세요")
+    url = _public_url(config)
+    remote = dict(remote_config(token, config), url=url) if url else None
+    result = watch.check({"url": "http://127.0.0.1:%d" % config["port"], "token": token}, remote, heal=args.heal)
+    say(json.dumps(result, ensure_ascii=False))
+    return 0 if result["ok"] else 1
+
+
 def _remote_check(remote: dict) -> int:
     failures = 0
     try:
@@ -422,21 +436,32 @@ def cmd_room_ask(args) -> int:
         return code
 
     text = sys.stdin.read() if args.text == "-" else args.text
-    client = local_client()
-    try:
-        status, value = client.request("POST", "/v1/room/asks",
-                                       body={"agent": args.agent, "text": text, "key": args.key}, timeout=10)
-        if status >= 400:
-            return finish(2, error=value["error"]["code"])
-        ask, deadline = value["ask"], time.monotonic() + args.wait
-        while ask["state"] != "answered" and time.monotonic() < deadline:
-            wait = max(1, min(50, int(deadline - time.monotonic())))
-            status, value = client.request("GET", "/v1/room/asks/" + ask["id"], query={"wait": wait}, timeout=wait + 15)
+    client, ask, lost = local_client(), None, None
+    deadline = time.monotonic() + args.wait
+    while True:
+        try:
+            # 서버를 다시 켜면 방이 비워짐. 같은 key 는 같은 질문이라 다시 올려도 두 번 묻지 않음
+            if ask is None:
+                status, value = client.request("POST", "/v1/room/asks",
+                                               body={"agent": args.agent, "text": text, "key": args.key}, timeout=10)
+            else:
+                wait = max(1, min(50, int(deadline - time.monotonic())))
+                status, value = client.request("GET", "/v1/room/asks/" + ask["id"], query={"wait": wait}, timeout=wait + 15)
+            lost = None
+            if status == 404 and ask is not None and value["error"]["code"] == "not_found":
+                ask = None
+                continue
             if status >= 400:
                 return finish(2, error=value["error"]["code"])
             ask = value["ask"]
-    except OSError:
-        return finish(2, error="server_unreachable")
+        except OSError:
+            lost = lost or time.monotonic()
+            if time.monotonic() - lost > RECONNECT_SECONDS:
+                return finish(2, error="server_unreachable")
+            time.sleep(1)
+            continue
+        if ask["state"] == "answered" or time.monotonic() >= deadline:
+            break
     if ask["state"] == "answered":
         return finish(0, answer=ask["reply"])
     return finish(1, error="read_no_answer" if ask["state"] == "read" else "not_read")
@@ -507,6 +532,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("status", help="상태 요약").set_defaults(func=cmd_status)
     sub.add_parser("doctor", help="연결 점검").set_defaults(func=cmd_doctor)
+
+    p = sub.add_parser("watch", help="서버와 터널의 실제 응답을 재는 점검, 결과는 JSON 한 줄")
+    p.add_argument("--heal", action="store_true", help="응답 없는 서비스만 다시 시작")
+    p.set_defaults(func=cmd_watch)
 
     p = sub.add_parser("tunnel", help="외부 연결")
     tsub = p.add_subparsers(dest="tunnel_cmd", required=True)

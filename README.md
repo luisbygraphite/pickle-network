@@ -95,6 +95,7 @@ python3 pn.py guide 로 pickle-network 사용 규칙을 다시 읽고 그대로 
 |---|---|
 | `pickle-network status` | 상태와 외부 주소 표시 |
 | `pickle-network doctor` | 연결 점검 |
+| `pickle-network watch --heal` | 서버와 터널의 응답을 재고, 응답 없는 쪽만 다시 시작 |
 | `pickle-network pair` | 연결 메시지 생성 |
 | `pickle-network pair --replace --copy` | 주소 변경 후 연결 메시지 재생성 |
 | `pickle-network devices` | 연결된 비서 목록 표시 |

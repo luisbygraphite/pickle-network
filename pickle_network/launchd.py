@@ -62,6 +62,17 @@ def load(label: str) -> tuple:
     return done.returncode == 0, (done.stderr or done.stdout).strip()
 
 
+def kickstart(label: str) -> bool:
+    """떠 있는 서비스를 끝내고 바로 다시 시작"""
+    return _launchctl("kickstart", "-k", "%s/%s" % (domain(), label)).returncode == 0
+
+
+def disabled(label: str) -> bool:
+    """사용자가 stop 으로 끈 서비스인지"""
+    done = _launchctl("print-disabled", domain())
+    return bool(re.search(r'"%s" => (disabled|true)' % re.escape(label), done.stdout or ""))
+
+
 def unload(label: str, disable: bool = False) -> bool:
     done = _launchctl("bootout", "%s/%s" % (domain(), label))
     if disable:
